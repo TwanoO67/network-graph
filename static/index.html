@@ -1,0 +1,776 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Network Graph</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.9.0/d3.min.js"></script>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --bg:        #0d1117;
+      --surface:   #161b22;
+      --surface2:  #21262d;
+      --border:    #30363d;
+      --text:      #e6edf3;
+      --muted:     #8b949e;
+      --accent:    #58a6ff;
+
+      --c-switch:  #3b82f6;
+      --c-router:  #f97316;
+      --c-ap:      #22c55e;
+      --c-pc:      #6b7280;
+      --c-mobile:  #a855f7;
+      --c-server:  #6366f1;
+      --c-nas:     #06b6d4;
+      --c-printer: #f59e0b;
+      --c-iot:     #ec4899;
+      --c-camera:  #ef4444;
+      --c-unknown: #374151;
+    }
+
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+      font-size: 13px;
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      overflow: hidden;
+    }
+
+    /* ── Top bar ── */
+    header {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 16px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    header h1 { font-size: 15px; font-weight: 600; letter-spacing: .3px; }
+    header h1 span { color: var(--accent); }
+
+    .stats { display: flex; gap: 16px; margin-left: 8px; }
+    .stat { color: var(--muted); }
+    .stat b { color: var(--text); }
+
+    .spacer { flex: 1; }
+
+    #subnet-input {
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      color: var(--text);
+      padding: 5px 10px;
+      font-size: 12px;
+      width: 160px;
+    }
+    #subnet-input::placeholder { color: var(--muted); }
+
+    #scan-btn {
+      background: var(--accent);
+      color: #000;
+      border: none;
+      border-radius: 6px;
+      padding: 6px 14px;
+      font-weight: 600;
+      font-size: 12px;
+      cursor: pointer;
+      transition: opacity .15s;
+    }
+    #scan-btn:hover { opacity: .85; }
+    #scan-btn:disabled { opacity: .4; cursor: default; }
+
+    /* ── Progress bar ── */
+    #progress-bar-wrap {
+      height: 2px;
+      background: var(--surface2);
+      flex-shrink: 0;
+      display: none;
+    }
+    #progress-bar {
+      height: 100%;
+      background: var(--accent);
+      width: 0%;
+      transition: width .3s;
+    }
+
+    /* ── Main layout ── */
+    .main {
+      display: flex;
+      flex: 1;
+      overflow: hidden;
+    }
+
+    /* ── Left legend panel ── */
+    #legend {
+      width: 200px;
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      padding: 14px 12px;
+      overflow-y: auto;
+      flex-shrink: 0;
+    }
+    #legend h2 { font-size: 11px; font-weight: 600; color: var(--muted);
+                 text-transform: uppercase; letter-spacing: .8px; margin-bottom: 10px; }
+    .legend-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 4px 6px;
+      border-radius: 5px;
+      cursor: pointer;
+      transition: background .1s;
+      user-select: none;
+    }
+    .legend-item:hover { background: var(--surface2); }
+    .legend-item.hidden { opacity: .35; }
+    .legend-dot {
+      width: 12px; height: 12px; border-radius: 3px; flex-shrink: 0;
+    }
+    .legend-label { flex: 1; }
+    .legend-count { color: var(--muted); font-size: 11px; }
+
+    #legend hr { border: none; border-top: 1px solid var(--border); margin: 10px 0; }
+
+    .link-legend { display: flex; align-items: center; gap: 8px;
+                   padding: 3px 6px; color: var(--muted); font-size: 11px; }
+    .link-line { width: 24px; height: 2px; }
+    .link-line.ethernet { background: #4b9ede; }
+    .link-line.inferred { background: #374151;
+      background: repeating-linear-gradient(to right, #4b9ede 0, #4b9ede 4px, transparent 4px, transparent 8px); }
+    .link-line.wifi { background: repeating-linear-gradient(
+      to right, var(--c-ap) 0, var(--c-ap) 4px, transparent 4px, transparent 8px); }
+
+    /* ── SVG graph area ── */
+    #graph-wrap {
+      flex: 1;
+      position: relative;
+      overflow: hidden;
+    }
+    #graph-svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    .link { stroke-width: 1.5; stroke-opacity: .6; }
+    .link.ethernet { stroke: #4b9ede; }
+    .link.inferred { stroke: #30363d; stroke-dasharray: 5,4; }
+    .link.wifi     { stroke: var(--c-ap); stroke-dasharray: 4,3; }
+
+    .link-label {
+      fill: var(--muted);
+      font-size: 9px;
+      pointer-events: none;
+    }
+
+    .node circle, .node path {
+      stroke-width: 1.5;
+      cursor: grab;
+      transition: filter .15s;
+    }
+    .node:hover circle, .node:hover path {
+      filter: brightness(1.3) drop-shadow(0 0 6px currentColor);
+    }
+    .node.selected circle, .node.selected path {
+      stroke-width: 2.5 !important;
+      filter: brightness(1.4) drop-shadow(0 0 8px currentColor);
+    }
+    .node-label {
+      fill: var(--text);
+      font-size: 10px;
+      pointer-events: none;
+      text-anchor: middle;
+    }
+    .node-icon {
+      font-size: 11px;
+      dominant-baseline: middle;
+      text-anchor: middle;
+      pointer-events: none;
+    }
+
+    /* ── Right detail panel ── */
+    #detail-panel {
+      width: 260px;
+      background: var(--surface);
+      border-left: 1px solid var(--border);
+      padding: 14px;
+      overflow-y: auto;
+      flex-shrink: 0;
+      display: none;
+    }
+    #detail-panel.open { display: block; }
+    #detail-close {
+      float: right;
+      background: none; border: none; color: var(--muted);
+      font-size: 16px; cursor: pointer; padding: 0;
+    }
+    #detail-close:hover { color: var(--text); }
+    #detail-panel h2 { font-size: 13px; font-weight: 600; margin-bottom: 12px;
+                       padding-right: 20px; word-break: break-all; }
+    .detail-type-badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 20px;
+      font-size: 10px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: .5px;
+      margin-bottom: 12px;
+    }
+    .detail-row {
+      display: flex;
+      gap: 6px;
+      padding: 4px 0;
+      border-bottom: 1px solid var(--border);
+      align-items: flex-start;
+    }
+    .detail-row:last-child { border-bottom: none; }
+    .detail-key { color: var(--muted); min-width: 80px; flex-shrink: 0; }
+    .detail-val { word-break: break-all; }
+    .detail-section-title {
+      font-size: 10px; font-weight: 600; color: var(--muted);
+      text-transform: uppercase; letter-spacing: .8px;
+      margin: 12px 0 6px;
+    }
+    .neighbor-item {
+      padding: 4px 8px;
+      background: var(--surface2);
+      border-radius: 4px;
+      margin-bottom: 4px;
+      font-size: 11px;
+    }
+
+    /* ── Empty state / hint ── */
+    #hint {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      color: var(--muted);
+      pointer-events: none;
+    }
+    #hint .big { font-size: 40px; }
+    #hint p { font-size: 13px; }
+    #hint.hidden { display: none; }
+
+    /* ── Status toast ── */
+    #status-toast {
+      position: absolute;
+      bottom: 14px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 16px;
+      font-size: 12px;
+      color: var(--muted);
+      white-space: nowrap;
+      pointer-events: none;
+      transition: opacity .3s;
+    }
+    #status-toast.hidden { opacity: 0; }
+
+    /* ── Zoom controls ── */
+    #zoom-controls {
+      position: absolute;
+      bottom: 14px;
+      right: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .zoom-btn {
+      width: 30px; height: 30px;
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      color: var(--text);
+      font-size: 16px;
+      cursor: pointer;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .zoom-btn:hover { background: var(--surface); }
+  </style>
+</head>
+<body>
+
+<header>
+  <h1>Network <span>Graph</span></h1>
+  <div class="stats">
+    <span class="stat"><b id="stat-nodes">0</b> appareils</span>
+    <span class="stat"><b id="stat-edges">0</b> liens</span>
+  </div>
+  <div class="spacer"></div>
+  <input id="subnet-input" type="text" placeholder="Sous-réseau (auto)" />
+  <button id="scan-btn">Scanner</button>
+</header>
+
+<div id="progress-bar-wrap">
+  <div id="progress-bar"></div>
+</div>
+
+<div class="main">
+
+  <!-- Legend -->
+  <div id="legend">
+    <h2>Appareils</h2>
+    <div id="legend-items"></div>
+    <hr />
+    <h2 style="margin-bottom:8px">Liens</h2>
+    <div class="link-legend"><div class="link-line ethernet"></div> Ethernet (LLDP)</div>
+    <div class="link-legend"><div class="link-line inferred"></div> Déduit</div>
+    <div class="link-legend"><div class="link-line wifi"></div> WiFi</div>
+  </div>
+
+  <!-- Graph -->
+  <div id="graph-wrap">
+    <div id="hint">
+      <span class="big">🌐</span>
+      <p>Cliquez sur <b>Scanner</b> pour analyser le réseau</p>
+    </div>
+    <svg id="graph-svg">
+      <defs>
+        <marker id="arrow" viewBox="0 -4 8 8" refX="14" refY="0"
+                markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M0,-4L8,0L0,4" fill="#4b9ede" opacity=".5"/>
+        </marker>
+      </defs>
+      <g id="graph-g">
+        <g id="links-g"></g>
+        <g id="link-labels-g"></g>
+        <g id="nodes-g"></g>
+      </g>
+    </svg>
+
+    <div id="status-toast" class="hidden">—</div>
+
+    <div id="zoom-controls">
+      <button class="zoom-btn" id="zoom-in">+</button>
+      <button class="zoom-btn" id="zoom-fit">⊡</button>
+      <button class="zoom-btn" id="zoom-out">−</button>
+    </div>
+  </div>
+
+  <!-- Detail panel -->
+  <div id="detail-panel">
+    <button id="detail-close">✕</button>
+    <h2 id="detail-name"></h2>
+    <span id="detail-badge" class="detail-type-badge"></span>
+    <div id="detail-rows"></div>
+    <div id="detail-neighbors-section" style="display:none">
+      <div class="detail-section-title">Voisins LLDP</div>
+      <div id="detail-neighbors"></div>
+    </div>
+    <div id="detail-snmp-section" style="display:none">
+      <div class="detail-section-title">Infos SNMP</div>
+      <div id="detail-snmp"></div>
+    </div>
+  </div>
+
+</div>
+
+<script>
+// ── Config ────────────────────────────────────────────────────────────────────
+const TYPE_CONFIG = {
+  switch:       { color: '#3b82f6', label: 'Switch',       icon: '⊞', shape: 'square',   r: 18 },
+  router:       { color: '#f97316', label: 'Routeur',      icon: '◈', shape: 'diamond',  r: 18 },
+  access_point: { color: '#22c55e', label: 'Borne WiFi',   icon: '◉', shape: 'hexagon',  r: 16 },
+  pc:           { color: '#6b7280', label: 'PC / Mac',     icon: '▣', shape: 'circle',   r: 14 },
+  mobile:       { color: '#a855f7', label: 'Mobile',       icon: '▯', shape: 'circle',   r: 12 },
+  server:       { color: '#6366f1', label: 'Serveur',      icon: '▥', shape: 'square',   r: 16 },
+  nas:          { color: '#06b6d4', label: 'NAS',          icon: '▤', shape: 'square',   r: 14 },
+  printer:      { color: '#f59e0b', label: 'Imprimante',   icon: '▦', shape: 'triangle', r: 13 },
+  iot:          { color: '#ec4899', label: 'IoT',          icon: '⊚', shape: 'circle',   r: 11 },
+  camera:       { color: '#ef4444', label: 'Caméra',       icon: '◎', shape: 'circle',   r: 12 },
+  unknown:      { color: '#374151', label: 'Inconnu',      icon: '○', shape: 'circle',   r: 11 },
+};
+
+// ── State ─────────────────────────────────────────────────────────────────────
+let graphData = { nodes: [], edges: [] };
+let simulation = null;
+let hiddenTypes = new Set();
+let selectedNode = null;
+let zoomBehavior = null;
+
+// ── D3 setup ──────────────────────────────────────────────────────────────────
+const svg = d3.select('#graph-svg');
+const g   = d3.select('#graph-g');
+const linksG  = d3.select('#links-g');
+const labelsG = d3.select('#link-labels-g');
+const nodesG  = d3.select('#nodes-g');
+
+zoomBehavior = d3.zoom()
+  .scaleExtent([0.05, 4])
+  .on('zoom', (event) => g.attr('transform', event.transform));
+svg.call(zoomBehavior);
+
+// ── Shapes ────────────────────────────────────────────────────────────────────
+function nodeShapePath(type, r) {
+  const cfg = TYPE_CONFIG[type] || TYPE_CONFIG.unknown;
+  const size = Math.PI * r * r;
+  switch (cfg.shape) {
+    case 'square':   return d3.symbol().type(d3.symbolSquare).size(size * 1.1)();
+    case 'diamond':  return d3.symbol().type(d3.symbolDiamond).size(size * 1.3)();
+    case 'hexagon':  return d3.symbol().type(d3.symbolHexagon || d3.symbolStar).size(size * 1.1)();
+    case 'triangle': return d3.symbol().type(d3.symbolTriangle).size(size * 1.2)();
+    default:         return d3.symbol().type(d3.symbolCircle).size(size)();
+  }
+}
+
+// ── Render graph ──────────────────────────────────────────────────────────────
+function render(data) {
+  graphData = data;
+  document.getElementById('hint').classList.add('hidden');
+
+  const { nodes, edges } = data;
+
+  // Filter hidden types
+  const visNodes = nodes.filter(n => !hiddenTypes.has(n.type));
+  const visNodeIds = new Set(visNodes.map(n => n.id));
+  const visEdges = edges.filter(e => visNodeIds.has(e.source.id || e.source) && visNodeIds.has(e.target.id || e.target));
+
+  updateStats(visNodes.length, visEdges.length);
+  buildLegend(nodes);
+
+  // Kill old simulation
+  if (simulation) simulation.stop();
+
+  const width  = document.getElementById('graph-wrap').offsetWidth;
+  const height = document.getElementById('graph-wrap').offsetHeight;
+
+  simulation = d3.forceSimulation(visNodes)
+    .force('link', d3.forceLink(visEdges).id(d => d.id).distance(d => {
+      const st = d.source.type || 'unknown';
+      const tt = d.target.type || 'unknown';
+      if (st === 'switch' || tt === 'switch') return 120;
+      if (st === 'router' || tt === 'router') return 140;
+      if (st === 'access_point' || tt === 'access_point') return 100;
+      return 80;
+    }).strength(0.6))
+    .force('charge', d3.forceManyBody().strength(d => {
+      const infra = ['switch','router','access_point','server'];
+      return infra.includes(d.type) ? -600 : -200;
+    }))
+    .force('center', d3.forceCenter(width / 2, height / 2))
+    .force('collide', d3.forceCollide().radius(d => (TYPE_CONFIG[d.type]?.r || 12) + 20))
+    .alphaDecay(0.03);
+
+  // Links
+  const link = linksG.selectAll('.link').data(visEdges, d => `${d.source.id||d.source}-${d.target.id||d.target}`);
+  link.exit().remove();
+  const linkEnter = link.enter().append('line')
+    .attr('class', d => `link ${d.type || 'inferred'}`);
+  const linkAll = linkEnter.merge(link);
+
+  // Link labels
+  const linkLabel = labelsG.selectAll('.link-label').data(
+    visEdges.filter(e => e.label), d => `${d.source.id||d.source}-${d.target.id||d.target}`
+  );
+  linkLabel.exit().remove();
+  const linkLabelEnter = linkLabel.enter().append('text').attr('class', 'link-label');
+  const linkLabelAll = linkLabelEnter.merge(linkLabel).text(d => d.label);
+
+  // Nodes
+  const node = nodesG.selectAll('.node').data(visNodes, d => d.id);
+  node.exit().remove();
+  const nodeEnter = node.enter().append('g')
+    .attr('class', 'node')
+    .call(d3.drag()
+      .on('start', dragStart)
+      .on('drag',  dragged)
+      .on('end',   dragEnd)
+    )
+    .on('click', (event, d) => {
+      event.stopPropagation();
+      selectNode(d);
+    });
+
+  nodeEnter.append('path')
+    .attr('d', d => nodeShapePath(d.type, TYPE_CONFIG[d.type]?.r || 12))
+    .attr('fill', d => TYPE_CONFIG[d.type]?.color || '#374151')
+    .attr('stroke', d => lighten(TYPE_CONFIG[d.type]?.color || '#374151', 40))
+    .attr('stroke-width', 1.5);
+
+  nodeEnter.append('text')
+    .attr('class', 'node-icon')
+    .attr('y', 0.5)
+    .text(d => TYPE_CONFIG[d.type]?.icon || '?');
+
+  nodeEnter.append('text')
+    .attr('class', 'node-label')
+    .attr('y', d => (TYPE_CONFIG[d.type]?.r || 12) + 12);
+
+  const nodeAll = nodeEnter.merge(node);
+  nodeAll.select('.node-label')
+    .text(d => truncate(d.display_name || d.ip, 18));
+
+  // Click outside deselects
+  svg.on('click', () => {
+    selectNode(null);
+  });
+
+  // Tick
+  simulation.on('tick', () => {
+    linkAll
+      .attr('x1', d => d.source.x).attr('y1', d => d.source.y)
+      .attr('x2', d => d.target.x).attr('y2', d => d.target.y);
+
+    linkLabelAll
+      .attr('x', d => ((d.source.x + d.target.x) / 2))
+      .attr('y', d => ((d.source.y + d.target.y) / 2) - 3);
+
+    nodeAll.attr('transform', d => `translate(${d.x},${d.y})`);
+  });
+}
+
+// ── Drag ──────────────────────────────────────────────────────────────────────
+function dragStart(event, d) {
+  if (!event.active) simulation.alphaTarget(0.3).restart();
+  d.fx = d.x; d.fy = d.y;
+  d3.select(this).select('path,circle').style('cursor', 'grabbing');
+}
+function dragged(event, d) { d.fx = event.x; d.fy = event.y; }
+function dragEnd(event, d) {
+  if (!event.active) simulation.alphaTarget(0);
+  d.fx = null; d.fy = null;
+}
+
+// ── Selection / detail panel ──────────────────────────────────────────────────
+function selectNode(d) {
+  selectedNode = d;
+  d3.selectAll('.node').classed('selected', n => n === d);
+  if (!d) {
+    document.getElementById('detail-panel').classList.remove('open');
+    return;
+  }
+  showDetail(d);
+}
+
+function showDetail(d) {
+  const panel = document.getElementById('detail-panel');
+  panel.classList.add('open');
+
+  document.getElementById('detail-name').textContent = d.display_name || d.ip;
+
+  const cfg = TYPE_CONFIG[d.type] || TYPE_CONFIG.unknown;
+  const badge = document.getElementById('detail-badge');
+  badge.textContent = cfg.label;
+  badge.style.background = cfg.color + '33';
+  badge.style.color = cfg.color;
+  badge.style.border = `1px solid ${cfg.color}55`;
+
+  const rows = [
+    ['IP',         d.ip],
+    ['MAC',        d.mac || '—'],
+    ['Fabricant',  d.vendor || '—'],
+    ['Hostname',   d.hostname || '—'],
+  ].filter(r => r[1] && r[1] !== '—' || r[0] === 'IP');
+
+  const connectedTo = (graphData.edges || []).filter(e => {
+    const src = e.source.id || e.source;
+    const tgt = e.target.id || e.target;
+    return src === d.id || tgt === d.id;
+  });
+  rows.push(['Connexions', String(connectedTo.length)]);
+
+  document.getElementById('detail-rows').innerHTML = rows.map(([k, v]) =>
+    `<div class="detail-row"><span class="detail-key">${k}</span><span class="detail-val">${esc(v)}</span></div>`
+  ).join('');
+
+  // LLDP neighbors
+  const nbSection = document.getElementById('detail-neighbors-section');
+  const nbDiv = document.getElementById('detail-neighbors');
+  const neighbors = d.lldp_neighbors || [];
+  if (neighbors.length) {
+    nbSection.style.display = '';
+    nbDiv.innerHTML = neighbors.map(nb =>
+      `<div class="neighbor-item">
+        <b>${esc(nb.remote_name || nb.remote_mac || '?')}</b>
+        ${nb.local_port ? `<br/><span style="color:var(--muted)">via ${esc(nb.local_port)}</span>` : ''}
+      </div>`
+    ).join('');
+  } else {
+    nbSection.style.display = 'none';
+  }
+
+  // SNMP info
+  const snmpSection = document.getElementById('detail-snmp-section');
+  const snmpDiv = document.getElementById('detail-snmp');
+  const snmp = d.snmp || {};
+  const snmpKeys = Object.keys(snmp).filter(k => snmp[k]);
+  if (snmpKeys.length) {
+    snmpSection.style.display = '';
+    const snmpLabels = {
+      sysDescr: 'Description',
+      sysName: 'Nom système',
+      sysContact: 'Contact',
+      sysLocation: 'Emplacement',
+      ifNumber: 'Interfaces',
+    };
+    snmpDiv.innerHTML = snmpKeys.map(k =>
+      `<div class="detail-row">
+        <span class="detail-key">${snmpLabels[k] || k}</span>
+        <span class="detail-val" style="font-size:11px;color:var(--muted)">${esc(snmp[k])}</span>
+      </div>`
+    ).join('');
+  } else {
+    snmpSection.style.display = 'none';
+  }
+}
+
+document.getElementById('detail-close').onclick = () => selectNode(null);
+
+// ── Legend ────────────────────────────────────────────────────────────────────
+function buildLegend(nodes) {
+  const counts = {};
+  nodes.forEach(n => { counts[n.type] = (counts[n.type] || 0) + 1; });
+
+  const container = document.getElementById('legend-items');
+  container.innerHTML = '';
+
+  Object.entries(TYPE_CONFIG).forEach(([type, cfg]) => {
+    if (!counts[type]) return;
+    const item = document.createElement('div');
+    item.className = 'legend-item' + (hiddenTypes.has(type) ? ' hidden' : '');
+    item.innerHTML = `
+      <div class="legend-dot" style="background:${cfg.color}"></div>
+      <span class="legend-label">${cfg.label}</span>
+      <span class="legend-count">${counts[type]}</span>`;
+    item.onclick = () => {
+      if (hiddenTypes.has(type)) hiddenTypes.delete(type);
+      else hiddenTypes.add(type);
+      render(graphData);
+    };
+    container.appendChild(item);
+  });
+}
+
+// ── Stats ─────────────────────────────────────────────────────────────────────
+function updateStats(nodes, edges) {
+  document.getElementById('stat-nodes').textContent = nodes;
+  document.getElementById('stat-edges').textContent = edges;
+}
+
+// ── Zoom controls ─────────────────────────────────────────────────────────────
+document.getElementById('zoom-in').onclick  = () => svg.transition().call(zoomBehavior.scaleBy, 1.4);
+document.getElementById('zoom-out').onclick = () => svg.transition().call(zoomBehavior.scaleBy, 0.7);
+document.getElementById('zoom-fit').onclick = () => fitGraph();
+
+function fitGraph() {
+  if (!graphData.nodes.length) return;
+  const w = document.getElementById('graph-wrap').offsetWidth;
+  const h = document.getElementById('graph-wrap').offsetHeight;
+  const xs = graphData.nodes.map(n => n.x).filter(Boolean);
+  const ys = graphData.nodes.map(n => n.y).filter(Boolean);
+  if (!xs.length) return;
+  const minX = Math.min(...xs), maxX = Math.max(...xs);
+  const minY = Math.min(...ys), maxY = Math.max(...ys);
+  const dx = maxX - minX || 1, dy = maxY - minY || 1;
+  const scale = Math.min(0.9, 0.9 * Math.min(w / dx, h / dy));
+  const tx = (w - scale * (minX + maxX)) / 2;
+  const ty = (h - scale * (minY + maxY)) / 2;
+  svg.transition().duration(500)
+    .call(zoomBehavior.transform, d3.zoomIdentity.translate(tx, ty).scale(scale));
+}
+
+// ── Scan / SSE ────────────────────────────────────────────────────────────────
+let eventSource = null;
+
+document.getElementById('scan-btn').onclick = () => {
+  const subnet = document.getElementById('subnet-input').value.trim() || null;
+  startScan(subnet);
+};
+
+function startScan(subnet) {
+  if (eventSource) { eventSource.close(); eventSource = null; }
+
+  document.getElementById('scan-btn').disabled = true;
+  document.getElementById('progress-bar-wrap').style.display = 'block';
+  document.getElementById('progress-bar').style.width = '0%';
+  showToast('Démarrage du scan…');
+
+  fetch('/api/scan', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ subnet }),
+  }).then(() => {
+    eventSource = new EventSource('/api/events');
+    eventSource.onmessage = (ev) => {
+      const data = JSON.parse(ev.data);
+      if (data.graph) {
+        // Final full graph
+        render(data.graph);
+        document.getElementById('progress-bar').style.width = '100%';
+        showToast(`Terminé — ${data.graph.nodes.length} appareils trouvés`, 3000);
+        setTimeout(() => {
+          document.getElementById('progress-bar-wrap').style.display = 'none';
+        }, 800);
+        document.getElementById('scan-btn').disabled = false;
+        eventSource.close();
+        eventSource = null;
+        setTimeout(fitGraph, 500);
+      } else {
+        // Progress update
+        const pct = data.progress || 0;
+        document.getElementById('progress-bar').style.width = pct + '%';
+        showToast(data.msg || `Scan en cours… ${pct}%`);
+        updateStats(data.node_count || 0, data.edge_count || 0);
+        if (data.status === 'done' || data.status === 'error') {
+          document.getElementById('scan-btn').disabled = false;
+        }
+      }
+    };
+    eventSource.onerror = () => {
+      document.getElementById('scan-btn').disabled = false;
+      document.getElementById('progress-bar-wrap').style.display = 'none';
+      showToast('Erreur lors du scan', 4000);
+      if (eventSource) { eventSource.close(); eventSource = null; }
+    };
+  }).catch(() => {
+    document.getElementById('scan-btn').disabled = false;
+    showToast('Impossible de joindre le serveur', 4000);
+  });
+}
+
+// ── Toast ─────────────────────────────────────────────────────────────────────
+let toastTimer = null;
+function showToast(msg, autoHideMs = 0) {
+  const t = document.getElementById('status-toast');
+  t.textContent = msg;
+  t.classList.remove('hidden');
+  if (toastTimer) clearTimeout(toastTimer);
+  if (autoHideMs) toastTimer = setTimeout(() => t.classList.add('hidden'), autoHideMs);
+}
+
+// ── Helpers ───────────────────────────────────────────────────────────────────
+function truncate(s, n) { return s && s.length > n ? s.slice(0, n - 1) + '…' : (s || ''); }
+function esc(s) {
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+function lighten(hex, amt) {
+  const n = parseInt(hex.replace('#',''), 16);
+  const r = Math.min(255, (n >> 16) + amt);
+  const g = Math.min(255, ((n >> 8) & 0xff) + amt);
+  const b = Math.min(255, (n & 0xff) + amt);
+  return `#${((r<<16)|(g<<8)|b).toString(16).padStart(6,'0')}`;
+}
+
+// ── Keyboard shortcuts ────────────────────────────────────────────────────────
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') selectNode(null);
+  if (e.key === 'f' || e.key === 'F') fitGraph();
+  if ((e.key === 'r' || e.key === 'R') && !e.target.matches('input')) startScan(null);
+});
+</script>
+</body>
+</html>
